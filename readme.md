@@ -1,62 +1,90 @@
 # Multimodal Skin Cancer Detection
 
-This project builds a multimodal deep learning pipeline for skin cancer classification using the HAM10000 dataset. The notebook combines image features from dermatoscopic skin lesion images with tabular metadata such as sex, age, and lesion localization to improve classification performance.
+A multimodal deep-learning project for classifying dermatoscopic skin lesions from the HAM10000 dataset. The system combines lesion images with patient metadata (age, sex, and localization) and compares ConvNeXt-Tiny and EfficientNetV2-S image backbones with a metadata MLP.
 
 ## Dataset
 
-The project uses the Skin Cancer MNIST: HAM10000 dataset from Kaggle.
+- Dataset: [Skin Cancer MNIST: HAM10000](https://www.kaggle.com/datasets/kmader/skin-cancer-mnist-ham10000)
+- Images: Dermatoscopic photographs
+- Metadata: Age, sex, lesion location, and diagnosis
+- Classes: `akiec`, `bcc`, `bkl`, `df`, `mel`, `nv`, `vasc`
+- Task: Seven-class skin-lesion classification
 
-- Dataset name: Skin Cancer MNIST: HAM10000
-- Source: Kaggle
-- Task: Multi-class skin lesion classification
-- Classes: Different diagnostic categories such as akiec, bcc, bkl, df, nv, vasc, and mel
+## Notebooks
+
+- [nb_code_conv_next.ipynb](notebook/nb_code_conv_next.ipynb) - Comparative ConvNeXt-Tiny and EfficientNetV2-S implementation with aspect-ratio-preserving preprocessing, test-time augmentation, class weighting, and optional validation-fitted class-bias calibration.
+- [nb_code_ensemble.ipynb](notebook/nb_code_ensemble.ipynb) - Maximum-accuracy ensemble workflow. It trains EfficientNetV2-S and reuses or trains ConvNeXt-Tiny, then averages model probabilities and evaluates the final ensemble.
+
+## Method
+
+1. Download HAM10000 with `kagglehub`.
+2. Map every `image_id` to its JPEG file and remove missing mappings.
+3. Encode metadata:
+   - median-filled, scaled age plus a missing-age flag
+   - one-hot sex and lesion localization
+4. Split data by `lesion_id` with stratified group cross-validation to reduce patient-level leakage.
+5. Cache images as `uint8`, preserve the 3:4 aspect ratio, and resize to `240 x 320`.
+6. Apply GPU-side augmentation and test-time augmentation using horizontal/vertical flips.
+7. Train two-stage multimodal models:
+   - frozen-backbone classification head warm-up
+   - AdamW fine-tuning of the backbone and fusion head
+8. Select weights using validation accuracy or balanced accuracy and save predictions for ensembling.
+9. Average backbone probabilities and evaluate on the held-out test set.
+
+## Ensemble Results
+
+The saved `nb_code_ensemble.ipynb` run reports the following held-out test metrics:
+
+| Model | Validation Accuracy | Test Accuracy | Balanced Test Accuracy | Macro F1 |
+|---|---:|---:|---:|---:|
+| ConvNeXt-Tiny | 82.87% | 84.48% | 73.03% | - |
+| EfficientNetV2-S | 86.83% | 86.49% | 72.83% | - |
+| Probability ensemble | Not recorded | 86.69% | 74.09% | 75.59% |
+
+The probability ensemble's validation accuracy is not explicitly reported by the saved ensemble notebook. Its test accuracy is `86.69%`.
+
+Final ensemble accuracy has a bootstrap 95% confidence interval of approximately `0.846-0.888`, with balanced accuracy approximately `0.679-0.793`.
+
+These values come from the notebook's recorded run and may vary with runtime, environment, or retraining.
 
 ## Project Structure
 
-- notebook/code.ipynb - Main training and evaluation notebook
-- data/ - Folder for datasets or processed files
-- model/ - Folder for trained models or saved checkpoints
+```text
+.
+|-- readme.md
+|-- data/
+|-- model/
+|-- notebook/
+|   |-- nb_code_conv_next.ipynb
+|   `-- nb_code_ensemble.ipynb
+```
 
-## What the Notebook Does
-
-1. Loads the HAM10000 metadata CSV.
-2. Preprocesses categorical and numeric metadata.
-3. Builds image file paths for each lesion.
-4. Loads and preprocesses dermatoscopic images.
-5. Encodes labels for multi-class classification.
-6. Builds a multimodal model using:
-   - image features from a ResNet50V2 backbone
-   - metadata features from tabular input
-7. Trains the model and evaluates performance with metrics such as accuracy, confusion matrix, and ROC curves.
+The notebook saves trained `.keras` models, NumPy validation/test probabilities, plots, and an `ensemble_manifest.json` under its configured model directory. It can also back up these artifacts to Google Drive in Colab.
 
 ## Requirements
 
-Install the following Python packages before running the notebook:
+A GPU runtime is strongly recommended. The ensemble notebook describes roughly 75 minutes for one EfficientNet run on a T4.
 
 ```bash
-pip install tensorflow keras numpy pandas scikit-learn matplotlib seaborn tqdm
+pip install -q kagglehub tensorflow numpy pandas matplotlib seaborn scikit-learn scipy
 ```
+
+For Google Colab, TensorFlow and the standard scientific Python packages are normally available. The notebook also requires access to the HAM10000 Kaggle dataset through `kagglehub` or a compatible local dataset copy.
 
 ## Usage
 
-1. Open the notebook in [notebook/code.ipynb](notebook/code.ipynb).
-2. Make sure the dataset is available in the expected Kaggle input directory or update the paths accordingly.
-3. Run the cells in order.
+1. Open [notebook/nb_code_ensemble.ipynb](notebook/nb_code_ensemble.ipynb) in Google Colab or Jupyter with TensorFlow GPU support.
+2. Run setup and dataset-download cells in order.
+3. Optionally mount Google Drive before training to preserve large checkpoints and predictions.
+4. Adjust the image size and training epochs in the configuration cell if the GPU memory or runtime is limited.
+5. Run the remaining cells to train, ensemble, and evaluate the models.
 
-## Results 
+For a broader comparison of two backbones and validation-fitted class-bias calibration, use [notebook/nb_code_conv_next.ipynb](notebook/nb_code_conv_next.ipynb).
 
-The multimodal model achieved an overall accuracy of about 59%, with strong performance on the majority class and weaker results on several minority classes. The weighted F1-score was approximately 0.60, showing that the model can identify common lesions more effectively than rare ones.
+## Implementation Notes
 
-## Why Accuracy Is Low
-
-The dataset has a class imbalance problem: some lesion types have many more images than others, while some classes have relatively few examples. This makes it harder for the model to learn minority classes well, which lowers overall accuracy and especially harms recall and F1-score for underrepresented lesions. In addition, the training was run for only a small number of epochs, so the model may not have had enough time to fully converge. Increasing the number of epochs and using more balanced or augmented data could improve performance.
-
-## Notes
-
-- The notebook is designed for a Kaggle-style environment where the dataset is mounted at /kaggle/input.
-- If you are running it locally, update the dataset paths to match your folder structure.
-- Training may take time depending on your hardware and the size of the dataset.
-
-## Goal
-
-The goal of this project is to explore and demonstrate how combining image data with patient metadata can support automated skin cancer detection.
+- Plain probability averaging is used by the ensemble notebook for maximum accuracy.
+- Class-bias calibration is an option in the comparative notebook. It shifts decisions toward minority classes and can improve balanced accuracy at the cost of overall accuracy.
+- Splitting by `lesion_id` prevents images from the same lesion from appearing in both train and test partitions.
+- Artifact paths, image paths, and Kaggle downloads may need updating for a local environment.
+- The ensemble notebook reuses cached ConvNeXt predictions when available; otherwise it trains a second EfficientNetV2-S with a different seed.
